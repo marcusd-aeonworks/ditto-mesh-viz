@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ditto Mesh Visualizer — 3D</title>
+  <style>
+    :root {
+      --bg: #0e0e13;
+      --panel: #1a1a22;
+      --border: #2a2a33;
+      --muted: #888;
+      --text: #e8e8ea;
+      --accent: #4b9fff;
+    }
+    html, body, #root {
+      height: 100%; margin: 0; background: var(--bg); color: var(--text);
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    }
+
+    .setup {
+      position: fixed; inset: 0; display: flex;
+      align-items: center; justify-content: center;
+      background: rgba(0,0,0,0.92); z-index: 20;
+    }
+    .setup form {
+      background: var(--panel); padding: 28px; border-radius: 12px;
+      display: flex; flex-direction: column; gap: 14px; min-width: 360px;
+      border: 1px solid var(--border);
+    }
+    .setup h2 { margin: 0; font-size: 18px; }
+    .setup label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .setup input {
+      background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); padding: 8px 10px;
+      border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+    }
+    .setup button {
+      background: var(--accent); color: white; border: none;
+      padding: 10px; border-radius: 6px; cursor: pointer; font-weight: 600;
+      margin-top: 4px;
+    }
+    .setup .hint { color: var(--muted); font-size: 11px; line-height: 1.4; }
+
+    .status {
+      position: fixed; top: 16px; left: 16px; z-index: 5;
+      font-size: 12px; color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .legend {
+      position: fixed; bottom: 16px; left: 16px; z-index: 5;
+      font-size: 11px; background: rgba(26,26,34,0.75);
+      padding: 10px 12px; border-radius: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      border: 1px solid var(--border);
+    }
+    .legend .row { display: flex; align-items: center; gap: 6px; margin: 2px 0; }
+    .legend .swatch { width: 16px; height: 2px; border-radius: 1px; }
+
+    .panel {
+      position: fixed; top: 16px; right: 16px; z-index: 10;
+      width: 340px; background: var(--panel);
+      border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; max-height: 80vh; overflow-y: auto;
+    }
+    .panel h3 { margin: 0 0 10px 0; font-size: 13px; font-family: ui-monospace, monospace; }
+    .panel .field { font-size: 12px; margin: 10px 0; }
+    .panel .label { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; }
+    .panel pre {
+      background: var(--bg); padding: 8px 10px; border-radius: 6px;
+      font-size: 11px; overflow-x: auto; margin: 4px 0 0 0;
+      white-space: pre-wrap; word-break: break-all;
+    }
+    .panel .close {
+      position: absolute; top: 10px; right: 12px;
+      background: none; border: none; color: var(--muted);
+      cursor: pointer; font-size: 20px; line-height: 1;
+    }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@18.3.1",
+      "react/jsx-runtime": "https://esm.sh/react@18.3.1/jsx-runtime",
+      "react-dom": "https://esm.sh/react-dom@18.3.1",
+      "react-dom/client": "https://esm.sh/react-dom@18.3.1/client",
+      "htm/react": "https://esm.sh/htm@3.1.1/react?deps=react@18.3.1",
+      "three": "https://esm.sh/three@0.160.0",
+      "react-force-graph-3d": "https://esm.sh/react-force-graph-3d@1.24.3?deps=react@18.3.1,react-dom@18.3.1,three@0.160.0",
+      "@dittolive/ditto": "https://esm.sh/@dittolive/ditto"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="module">
+    import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
+    import { createRoot } from "react-dom/client";
+    import ForceGraph3D from "react-force-graph-3d";
+    import htm from "htm/react";
+    import { init, Ditto } from "@dittolive/ditto";
+
+    const html = htm.bind(React.createElement);
+    const STORAGE_KEY = "ditto-viz-config";
+
+    const CONN_COLOR = {
+      AccessPoint: "#4ade80", Lan: "#4ade80", WiFi: "#4ade80", Wifi: "#4ade80",
+      Bluetooth: "#4b9fff", BluetoothLE: "#4b9fff", Ble: "#4b9fff", BLE: "#4b9fff",
+      P2PWiFi: "#fb923c", P2pWifi: "#fb923c", Awdl: "#fb923c",
+      AwdlWifi: "#fb923c", WiFiAware: "#fb923c",
+      WebSocket: "#c084fc", Websocket: "#c084fc", Cloud: "#c084fc",
+    };
+    const colorFor = (c) => (c && CONN_COLOR[c]) || "#888";
+    const connTypeOf = (c) => c.connectionType || c.type || c.transportType;
+    const short = (s) => (s || "").slice(0, 8);
+
+    function labelFor(peer, isLocal) {
+      const m = peer.peerMetadata || {};
+      const name = m.name || m.deviceName || peer.deviceName;
+      return (isLocal ? "★ " : "") + (name || short(peer.peerKeyString));
+    }
+
+    function App() {
+      const [config, setConfig] = useState(() => {
+        try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "null"); }
+        catch { return null; }
+      });
+      return config
+        ? html`<${Visualizer} config=${config} />`
+        : html`<${Setup} onSubmit=${setConfig} />`;
+    }
+
+    function Setup({ onSubmit }) {
+      const saved = useMemo(() => {
+        try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); }
+        catch { return {}; }
+      }, []);
+      const submit = (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const config = Object.fromEntries(fd.entries());
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+        onSubmit(config);
+      };
+      return html`
+        <div class="setup">
+          <form onSubmit=${submit}>
+            <h2>Ditto Mesh Visualizer — 3D</h2>
+            <label>App ID
+              <input name="appID" required autoComplete="off" spellCheck="false" defaultValue=${saved.appID || ""} />
+            </label>
+            <label>Playground Token
+              <input name="token" type="password" required autoComplete="off" defaultValue=${saved.token || ""} />
+            </label>
+            <label>Subscription (DQL, optional — enables edge sync pulses)
+              <input name="subQuery" autoComplete="off" spellCheck="false" placeholder="SELECT * FROM tasks" defaultValue=${saved.subQuery || ""} />
+            </label>
+            <button type="submit">Connect</button>
+            <div class="hint">Playground credentials from the Ditto Portal. Saved to localStorage.</div>
+          </form>
+        </div>
+      `;
+    }
+
+    function Legend() {
+      return html`
+        <div class="legend">
+          <div class="row"><div class="swatch" style=${{ background: "#4b9fff" }}></div>Bluetooth LE</div>
+          <div class="row"><div class="swatch" style=${{ background: "#4ade80" }}></div>LAN / Access Point</div>
+          <div class="row"><div class="swatch" style=${{ background: "#fb923c" }}></div>P2P Wi-Fi / AWDL</div>
+          <div class="row"><div class="swatch" style=${{ background: "#c084fc" }}></div>WebSocket / Cloud</div>
+          <div class="row"><div class="swatch" style=${{ background: "#555" }}></div>No active transport</div>
+        </div>
+      `;
+    }
+
+    function escapeJson(obj) {
+      try { return JSON.stringify(obj, null, 2); } catch { return "—"; }
+    }
+
+    function Panel({ peer, isLocal, onClose }) {
+      const conns = (peer.connections || [])
+        .map((c) => {
+          const t = connTypeOf(c) || "unknown";
+          const pk = c.peerKey || c.peerKeyString;
+          return pk ? `${t} → ${short(pk)}` : t;
+        })
+        .join("\n") || "—";
+      return html`
+        <div class="panel">
+          <button class="close" onClick=${onClose}>×</button>
+          <h3>${isLocal ? "Local" : "Remote"} — ${short(peer.peerKeyString)}</h3>
+          <div class="field">
+            <div class="label">Peer Key</div>
+            <pre>${peer.peerKeyString}</pre>
+          </div>
+          <div class="field">
+            <div class="label">Device Name</div>
+            <div>${peer.deviceName || "—"}</div>
+          </div>
+          <div class="field">
+            <div class="label">Connections</div>
+            <pre>${conns}</pre>
+          </div>
+          <div class="field">
+            <div class="label">Metadata</div>
+            <pre>${escapeJson(peer.peerMetadata || {})}</pre>
+          </div>
+        </div>
+      `;
+    }
+
+    function Visualizer({ config }) {
+      const [graphData, setGraphData] = useState({ nodes: [], links: [] });
+      const [status, setStatus] = useState("initializing…");
+      const [selected, setSelected] = useState(null);
+      const fgRef = useRef(null);
+      const linksRef = useRef([]);
+
+      const buildGraph = useCallback((presence) => {
+        const localId = presence.localPeer.peerKeyString;
+        const nodes = [
+          {
+            id: localId, isLocal: true,
+            label: labelFor(presence.localPeer, true),
+            peer: presence.localPeer,
+          },
+          ...presence.remotePeers.map((p) => ({
+            id: p.peerKeyString, isLocal: false,
+            label: labelFor(p, false), peer: p,
+          })),
+        ];
+        const links = [];
+        for (const p of presence.remotePeers) {
+          const conns = p.connections || [];
+          if (conns.length === 0) {
+            links.push({ source: localId, target: p.peerKeyString, type: null, color: "#555" });
+          } else {
+            for (const c of conns) {
+              const t = connTypeOf(c);
+              links.push({ source: localId, target: p.peerKeyString, type: t, color: colorFor(t) });
+            }
+          }
+        }
+        return { nodes, links };
+      }, []);
+
+      useEffect(() => {
+        let presenceObserver, storeObserver, subscription, ditto;
+        let cancelled = false;
+
+        (async () => {
+          try {
+            setStatus("initializing wasm…");
+            await init();
+            if (cancelled) return;
+
+            setStatus("starting sync…");
+            ditto = new Ditto({
+              type: "onlinePlayground",
+              appID: config.appID,
+              token: config.token,
+              enableDittoCloudSync: true,
+            });
+            window.__ditto = ditto;
+
+            try { await ditto.store.execute("ALTER SYSTEM SET DQL_STRICT_MODE = false"); } catch {}
+            ditto.startSync();
+
+            presenceObserver = ditto.presence.observe((presence) => {
+              const data = buildGraph(presence);
+              linksRef.current = data.links;
+              setStatus(`local ${short(presence.localPeer.peerKeyString)} · ${presence.remotePeers.length} remote`);
+              setGraphData(data);
+            });
+
+            if (config.subQuery) {
+              subscription = ditto.sync.registerSubscription(config.subQuery);
+              storeObserver = ditto.store.registerObserver(config.subQuery, (result) => {
+                result.items.forEach((i) => i.dematerialize());
+                const fg = fgRef.current;
+                if (!fg) return;
+                // Built-in particle emitter fires a single pulse down the link.
+                // Proxy for sync activity — JS SDK doesn't expose per-edge byte counters.
+                for (const l of linksRef.current) {
+                  if (l.type) fg.emitParticle(l);
+                }
+              });
+            }
+          } catch (err) {
+            console.error(err);
+            setStatus("error: " + (err?.message || err));
+          }
+        })();
+
+        return () => {
+          cancelled = true;
+          try { presenceObserver?.stop?.(); } catch {}
+          try { storeObserver?.cancel?.(); } catch {}
+          try { subscription?.cancel?.(); } catch {}
+        };
+      }, [config.appID, config.token, config.subQuery, buildGraph]);
+
+      return html`
+        <${React.Fragment}>
+          <${ForceGraph3D}
+            ref=${fgRef}
+            graphData=${graphData}
+            backgroundColor="#0e0e13"
+            showNavInfo=${false}
+            nodeLabel=${(n) => n.label}
+            nodeColor=${(n) => (n.isLocal ? "#ffffff" : "#22d3ee")}
+            nodeVal=${(n) => (n.isLocal ? 8 : 4)}
+            nodeOpacity=${0.95}
+            linkColor=${(l) => l.color}
+            linkWidth=${1.5}
+            linkOpacity=${0.6}
+            linkDirectionalParticleColor=${(l) => l.color}
+            linkDirectionalParticleWidth=${2.5}
+            linkDirectionalParticleSpeed=${0.012}
+            onNodeClick=${(n) => setSelected(n)}
+            cooldownTicks=${200}
+          />
+          <div class="status">${status}</div>
+          <${Legend} />
+          ${selected && html`
+            <${Panel}
+              peer=${selected.peer}
+              isLocal=${selected.isLocal}
+              onClose=${() => setSelected(null)}
+            />
+          `}
+        <//>
+      `;
+    }
+
+    createRoot(document.getElementById("root")).render(html`<${App} />`);
+  </script>
+</body>
+</html>
